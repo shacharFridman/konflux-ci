@@ -100,6 +100,45 @@ resource and deploys the following into the `segment-bridge` namespace:
 Disabling telemetry (setting `enabled: false`) causes the operator to clean
 up all of these resources automatically.
 
+### Sumo Logic collection
+
+Sumo Logic collection is a separate opt-in. Provision a Secret named
+`segment-bridge-sumo-config` in the `segment-bridge` namespace containing
+`SUMO_ACCESS_ID` and `SUMO_ACCESS_KEY`, then configure the Konflux CR:
+
+```yaml
+spec:
+  telemetry:
+    enabled: true
+    spec:
+      segmentKeySecretRef:
+        name: segment-write-key
+        key: SEGMENT_WRITE_KEY
+      sumo:
+        enabled: true
+        suspend: true
+```
+
+This creates an operator-owned `segment-bridge-sumo` CronJob using the exact
+image bundled for the hourly job. The image must support the `sumo` command
+before any manual or scheduled run. Set `suspend: false` to run every four
+hours at minute zero in `Etc/UTC`. Scheduled runs of this CronJob cannot overlap;
+coordinate manual runs separately. Failed Jobs do not retry. The pod does not
+mount a service account token or require Kubernetes API access.
+
+Use one hosting cluster per shared Sumo dataset: the query aggregates all
+clusters. It reads production data even when hosted on staging, so use a
+Segment test source for staging verification.
+
+Sumo uses direct Secret key references for its credentials and the configured
+Segment write key, with the same inline-key precedence described above. The
+Segment endpoint comes from the operator-generated configuration. Hourly
+`cronJob` customizations apply only to the hourly job.
+
+Set `sumo.enabled: false` or omit `sumo` to delete the Sumo CronJob while
+retaining hourly telemetry. Disable Sumo and allow the operator to remove the
+CronJob before downgrading to an operator version without Sumo support.
+
 ### Segment endpoint
 
 By default, events are sent to Segment's public API at

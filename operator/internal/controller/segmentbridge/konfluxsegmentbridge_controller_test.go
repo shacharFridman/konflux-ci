@@ -18,6 +18,7 @@ package segmentbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -145,6 +146,57 @@ var _ = Describe("KonfluxSegmentBridge Controller", func() {
 			check(g, secret.Data)
 		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 	}
+
+	It("reconciles Sumo opt-in, suspension, drift repair, and removal through the API", func(ctx context.Context) {
+		startManager(nil)
+		cr := &konfluxv1alpha1.KonfluxSegmentBridge{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+		Expect(json.Unmarshal([]byte(`{"sumo":{"enabled":true}}`), &cr.Spec)).To(Succeed())
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		children := append(segmentBridgeChildren(), &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "segment-bridge-sumo", Namespace: segmentBridgeNamespace}})
+		testutil.DeferCleanupParentAndChildren(k8sClient, cr, children...)
+		sumoKey := client.ObjectKey{Name: "segment-bridge-sumo", Namespace: segmentBridgeNamespace}
+
+		Eventually(func(g Gomega) {
+			cj := &batchv1.CronJob{}
+			g.Expect(k8sClient.Get(ctx, sumoKey, cj)).To(Succeed())
+			g.Expect(metav1.IsControlledBy(cj, cr)).To(BeTrue())
+			g.Expect(cj.Spec.Suspend).To(Equal(ptr.To(false)))
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+		By("repairing changes to the owned CronJob through its existing watch")
+		Eventually(func(g Gomega) {
+			cj := &batchv1.CronJob{}
+			g.Expect(k8sClient.Get(ctx, sumoKey, cj)).To(Succeed())
+			cj.Spec.Schedule = "* * * * *"
+			g.Expect(k8sClient.Update(ctx, cj)).To(Succeed())
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		Eventually(func(g Gomega) {
+			cj := &batchv1.CronJob{}
+			g.Expect(k8sClient.Get(ctx, sumoKey, cj)).To(Succeed())
+			g.Expect(cj.Spec.Schedule).To(Equal("0 */4 * * *"))
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+		for _, config := range []string{`{"sumo":{"enabled":true,"suspend":true}}`, `{}`} {
+			Eventually(func(g Gomega) {
+				current := &konfluxv1alpha1.KonfluxSegmentBridge{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: CRName}, current)).To(Succeed())
+				current.Spec = konfluxv1alpha1.KonfluxSegmentBridgeSpec{}
+				g.Expect(json.Unmarshal([]byte(config), &current.Spec)).To(Succeed())
+				g.Expect(k8sClient.Update(ctx, current)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			Eventually(func(g Gomega) {
+				cj := &batchv1.CronJob{}
+				err := k8sClient.Get(ctx, sumoKey, cj)
+				if config == `{}` {
+					g.Expect(errors.IsNotFound(err)).To(BeTrue())
+				} else {
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(cj.Spec.Suspend).To(Equal(ptr.To(true)))
+				}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "segment-bridge", Namespace: segmentBridgeNamespace}, &batchv1.CronJob{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		}
+	})
 
 	Context("When reconciling a resource", func() {
 		Context("with no-op default segment key", func() {

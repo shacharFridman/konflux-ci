@@ -43,7 +43,13 @@ type fakeManifestSource struct {
 }
 
 func (f *fakeManifestSource) GetForComponent(_ manifests.Component) ([]client.Object, error) {
-	return f.objects, f.err
+	// Match ObjectStore: every reconcile receives fresh objects, since applying
+	// them can mutate metadata (including TypeMeta in the fake Kubernetes client).
+	objects := make([]client.Object, 0, len(f.objects))
+	for _, obj := range f.objects {
+		objects = append(objects, obj.DeepCopyObject().(client.Object))
+	}
+	return objects, f.err
 }
 
 func TestApplyManifestsGetForComponentFailure(t *testing.T) {

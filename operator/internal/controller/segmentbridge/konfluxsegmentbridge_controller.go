@@ -74,9 +74,8 @@ const (
 
 // SegmentBridgeCleanupGVKs defines which resource types should be cleaned up when they are
 // no longer part of the desired state. Only optional/conditional resources are listed here.
-// All segment-bridge resources (including the Secret) are always applied, so no cleanup
-// candidates exist.
-var SegmentBridgeCleanupGVKs []schema.GroupVersionKind
+// The Sumo CronJob is removed when its opt-in configuration is disabled or omitted.
+var SegmentBridgeCleanupGVKs = []schema.GroupVersionKind{batchv1.SchemeGroupVersion.WithKind("CronJob")}
 
 // SegmentBridgeClusterScopedAllowList restricts which cluster-scoped resources can be deleted
 // during orphan cleanup. All cluster-scoped resources managed by this controller are always
@@ -137,13 +136,15 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if err := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec); err != nil {
-		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment-bridge secret")
-	}
-
+	// Remove disabled optional jobs even when a referenced Segment key Secret is
+	// unavailable. Cleanup only considers CronJobs, which were all tracked above.
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, segmentBridge.Name, SegmentBridgeCleanupGVKs,
 		tracking.WithClusterScopedAllowList(SegmentBridgeClusterScopedAllowList)); err != nil {
 		return errHandler.HandleCleanupError(ctx, err)
+	}
+
+	if err := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec); err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment-bridge secret")
 	}
 
 	if err := condition.UpdateComponentStatuses(ctx, r.Client, segmentBridge); err != nil {
@@ -164,6 +165,13 @@ func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc 
 	objects, err := r.ObjectStore.GetForComponent(manifests.SegmentBridge)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for SegmentBridge: %w", err)
+	}
+	if spec.Sumo != nil && spec.Sumo.Enabled {
+		image, err := bundledSegmentBridgeImage(objects)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, newSumoCronJob(image, spec))
 	}
 
 	for _, obj := range objects {

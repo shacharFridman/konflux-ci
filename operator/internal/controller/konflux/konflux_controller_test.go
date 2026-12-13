@@ -18,6 +18,7 @@ package konflux
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -544,6 +545,22 @@ var _ = Describe("Konflux Controller", func() {
 				g.Expect(sb.Spec.CronJob).NotTo(BeNil())
 				g.Expect(sb.Spec.CronJob.Env).To(ContainElement(
 					corev1.EnvVar{Name: "HTTP_PROXY", Value: "http://proxy.example.com:3128"}))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("preserves Sumo configuration through the parent schema and child forwarding", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+			cr := &konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
+			Expect(json.Unmarshal([]byte(`{"telemetry":{"enabled":true,"spec":{"sumo":{"enabled":true,"suspend":true}}}}`), &cr.Spec)).To(Succeed())
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			Eventually(func(g Gomega) {
+				sb := &konfluxv1alpha1.KonfluxSegmentBridge{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: segmentbridge.CRName}, sb)).To(Succeed())
+				data, err := json.Marshal(sb.Spec)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(data).To(MatchJSON(`{"sumo":{"enabled":true,"suspend":true}}`))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
